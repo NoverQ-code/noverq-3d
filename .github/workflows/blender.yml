@@ -1,0 +1,59 @@
+name: blender
+# 3D Shorts: <key>.tar on the "src" release holds job/ (scene.py, finish.py, voice, fonts).
+# Frames render in parallel parts, then one job joins them into job/out and uploads to the same release.
+on:
+  workflow_dispatch:
+    inputs:
+      key: { description: tar name without .tar, required: true }
+      parts: { description: how many parallel parts, default: "12" }
+      frames: { description: "optional: only these frame numbers (test stills)", default: "" }
+permissions:
+  contents: write
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  KEY: ${{ inputs.key }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.p.outputs.list }}
+    steps:
+      - id: p
+        run: echo "list=$(python3 -c "import json;print(json.dumps(list(range(int('${{ inputs.parts }}')))))")" >> "$GITHUB_OUTPUT"
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.list) }}
+    steps:
+      - run: sudo apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libsm6 libxxf86vm1 libxfixes3 > /dev/null
+      - uses: astral-sh/setup-uv@v6
+      - run: uv venv -q --python 3.11 b && uv pip install -q --python b/bin/python 'bpy==4.5.*'
+      - run: gh release download src -p "$KEY.tar" && tar xf "$KEY.tar"
+      - run: |
+          cd job
+          if [ -n "${{ inputs.frames }}" ]; then A="${{ inputs.frames }}"; else A="part ${{ matrix.part }} ${{ inputs.parts }}"; fi
+          ../b/bin/python -u scene.py fr $A 2>&1 | grep -E "FRAME|Error|Trace|line [0-9]" || true
+          ls fr | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fr-${{ matrix.part }}
+          path: job/fr
+          retention-days: 2
+  finish:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - run: sudo apt-get install -y -qq ffmpeg > /dev/null; pip install -q pillow numpy
+      - run: gh release download src -p "$KEY.tar" && tar xf "$KEY.tar"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fr-*
+          path: job/fr
+          merge-multiple: true
+      - run: cd job && ls fr | wc -l && python -u finish.py
+      - run: cd job/out && for f in *; do mv "$f" "${KEY}__$f"; done && gh release upload src * --clobber

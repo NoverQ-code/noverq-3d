@@ -1,0 +1,25 @@
+name: shrink
+# Re-encode a silent release video smaller (for phone delivery). Sound is never uploaded here.
+on:
+  workflow_dispatch:
+    inputs:
+      name: { description: asset name on src release, required: true }
+      mb: { description: target size MB, default: "26" }
+permissions:
+  contents: write
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+jobs:
+  shrink:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sudo apt-get install -y -qq ffmpeg > /dev/null
+      - run: |
+          gh release download src -p "${{ inputs.name }}"
+          D=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "${{ inputs.name }}")
+          K=$(python3 -c "print(int(${{ inputs.mb }}*8192/$D - 140))")
+          ffmpeg -v error -y -i "${{ inputs.name }}" -c:v libx264 -preset slow -b:v ${K}k -pass 1 -an -f null /dev/null
+          ffmpeg -v error -y -i "${{ inputs.name }}" -c:v libx264 -preset slow -b:v ${K}k -pass 2 -an -pix_fmt yuv420p -movflags +faststart "small__${{ inputs.name }}"
+          ls -l small__*
+          gh release upload src "small__${{ inputs.name }}" --clobber
